@@ -1,0 +1,139 @@
+{
+  "schema_version": 2,
+  "id": "conduit.database",
+  "name": "Database",
+  "version": "0.1.0",
+  "description": "Look at PostgreSQL and SQLite databases and run SQL, for you and for agents",
+  "author": "Conduit",
+  "execution": "trusted-process",
+  "backend": {
+    "transport": "stdio_jsonrpc",
+    "command": "node",
+    "args": ["--disable-warning=ExperimentalWarning", "server.mjs"],
+    "methods": [
+      { "name": "databases.list", "access": "read" },
+      { "name": "tables.list", "access": "read", "timeout_ms": 70000 },
+      { "name": "tables.describe", "access": "read", "timeout_ms": 70000 },
+      { "name": "tables.rows", "access": "read", "timeout_ms": 70000 },
+      { "name": "sql.read", "access": "read", "timeout_ms": 310000 },
+      { "name": "sql.write", "access": "write", "timeout_ms": 310000 },
+      { "name": "agent.tables", "access": "read", "timeout_ms": 70000 },
+      { "name": "agent.read", "access": "read", "timeout_ms": 70000 },
+      { "name": "agent.write", "access": "write", "timeout_ms": 310000 }
+    ],
+    "connections": {
+      "allow_write_toggle": true,
+      "fields": [
+        {
+          "id": "kind",
+          "label": "Database",
+          "type": "select",
+          "required": true,
+          "default": "postgres",
+          "options": [
+            { "value": "postgres", "label": "PostgreSQL" },
+            { "value": "sqlite", "label": "SQLite" }
+          ]
+        },
+        { "id": "file", "label": "SQLite: full path of the file", "type": "text" },
+        { "id": "host", "label": "PostgreSQL: server", "type": "text" },
+        { "id": "port", "label": "PostgreSQL: port", "type": "number", "default": 5432 },
+        { "id": "database", "label": "PostgreSQL: database", "type": "text" },
+        { "id": "user", "label": "PostgreSQL: user", "type": "text" },
+        { "id": "password", "label": "PostgreSQL: password", "type": "secret" },
+        {
+          "id": "tls",
+          "label": "PostgreSQL: encryption (TLS)",
+          "type": "select",
+          "default": "auto",
+          "options": [
+            { "value": "auto", "label": "Automatic: off on this computer, else verify" },
+            { "value": "disable", "label": "Disable" },
+            { "value": "require", "label": "Require, accept any certificate" },
+            { "value": "verify", "label": "Require and verify the certificate" }
+          ]
+        },
+        { "id": "ca_file", "label": "PostgreSQL: file with the CA certificate, to verify", "type": "text" }
+      ]
+    }
+  },
+  "contributes": {
+    "panels": [
+      {
+        "id": "main",
+        "title": "Database",
+        "icon": "database",
+        "location": "center",
+        "kind": "components",
+        "entry": "panel.tsx"
+      }
+    ],
+    "tools": [
+      {
+        "name": "list_connections",
+        "description": "Lists the database connections of the user: name, kind (postgres or sqlite) and access (read or write). Start here: the other tools need the name of a connection.",
+        "access": "read",
+        "method": "databases.list",
+        "input_schema": { "type": "object", "properties": {} }
+      },
+      {
+        "name": "list_tables",
+        "description": "Lists up to 200 tables and views of a connection with their schema. Use `filter` when there are more.",
+        "access": "read",
+        "method": "agent.tables",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "connection": { "type": "string", "description": "Name of the connection" },
+            "filter": { "type": "string", "description": "Only tables with this text in the name" }
+          },
+          "required": ["connection"]
+        }
+      },
+      {
+        "name": "describe_table",
+        "description": "Returns columns with types, keys and indexes of one table or view. Use it before you write a query.",
+        "access": "read",
+        "method": "tables.describe",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "connection": { "type": "string", "description": "Name of the connection" },
+            "table": { "type": "string", "description": "Name of the table, without the schema" },
+            "schema": { "type": "string", "description": "PostgreSQL only. Without it the search path decides" }
+          },
+          "required": ["connection", "table"]
+        }
+      },
+      {
+        "name": "query",
+        "description": "Runs one SELECT, VALUES or WITH … SELECT and returns at most 100 rows, with long values cut; a note says when something is missing. It can never change data. For SHOW and PRAGMA use functions: current_setting('…') in PostgreSQL, pragma_…() in SQLite.",
+        "access": "read",
+        "method": "agent.read",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "connection": { "type": "string", "description": "Name of the connection" },
+            "sql": { "type": "string", "description": "One query in the dialect of the database" },
+            "explain": { "type": "boolean", "description": "Return the plan of the query instead of its rows" }
+          },
+          "required": ["connection", "sql"]
+        }
+      },
+      {
+        "name": "change_data",
+        "description": "Runs one SQL command that changes data or structure, like INSERT, UPDATE, DELETE or CREATE TABLE. The user sees the exact SQL and has to agree. Works only when list_connections shows access write. For reading use query.",
+        "access": "write",
+        "method": "agent.write",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "connection": { "type": "string", "description": "Name of the connection" },
+            "sql": { "type": "string", "description": "One command, formatted so that a person can read it" }
+          },
+          "required": ["connection", "sql"]
+        }
+      }
+    ]
+  }
+}
