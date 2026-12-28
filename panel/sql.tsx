@@ -4,7 +4,7 @@ import { Problem } from "./problem.tsx";
 
 const MAX_CONFIRM_CHARS = 1500;
 
-type Outcome = { answer: Answer; seconds: number } | { problem: string } | { stopped: true };
+type Outcome = { answer: Answer; seconds: number } | { problem: string } | { stopped: "sql.read" | "sql.write" };
 
 /** Lives outside `Sql`, so that a query goes on while the user looks at another tab. */
 export function useQuery(connection: Connection) {
@@ -25,7 +25,7 @@ export function useQuery(connection: Connection) {
       const answer = await call<Answer>(method, { connection: connection.id, sql, ...more }, current.signal);
       setOutcome({ answer, seconds: (Date.now() - start) / 1000 });
     } catch (error) {
-      setOutcome(current.signal.aborted ? { stopped: true } : { problem: problemText(error) });
+      setOutcome(current.signal.aborted ? { stopped: method } : { problem: problemText(error) });
     }
     request.current = null;
     setRunning(false);
@@ -79,7 +79,11 @@ export function Sql({ connection, query, text, onText }: Props) {
         )}
         {running && <Spinner label="Running" />}
       </Row>
-      {outcome && "stopped" in outcome && <Callout>Stopped</Callout>}
+      {outcome && "stopped" in outcome && (
+        <Callout tone={outcome.stopped === "sql.write" ? "warning" : undefined}>
+          {outcome.stopped === "sql.write" ? "Stopped. If the change had already started, it may have been saved: check." : "Stopped"}
+        </Callout>
+      )}
       {outcome && "problem" in outcome && <Problem text={outcome.problem} />}
       {outcome && "answer" in outcome && <Result {...outcome} />}
     </Stack>
