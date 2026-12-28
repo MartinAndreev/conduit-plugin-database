@@ -16,6 +16,7 @@ function Panel() {
   /** Goes up with every click on Refresh, and loads the tables and the open table again. */
   const [version, setVersion] = useState(0);
   const [sql, setSql] = useState<Record<string, string>>({});
+  const [showTables, setShowTables] = useState(true);
   const [problem, setProblem] = useState("");
 
   async function refresh() {
@@ -46,7 +47,7 @@ function Panel() {
   }
   return (
     <Stack gap="sm">
-      <Row gap="sm">
+      <Row gap="sm" wrap>
         <Select
           value={connection.id}
           onChange={choose}
@@ -56,11 +57,15 @@ function Panel() {
         <Button size="sm" tone="ghost" icon="refresh" onClick={() => setVersion(version + 1)}>
           Refresh
         </Button>
+        <Button size="sm" tone="ghost" icon="columns" onClick={() => setShowTables(!showTables)}>
+          {showTables ? "Hide tables" : "Show tables"}
+        </Button>
       </Row>
       <Database
         key={connection.id}
         connection={connection}
         version={version}
+        showTables={showTables}
         sql={sql[connection.id] ?? ""}
         onSql={(text) => setSql((before) => ({ ...before, [connection.id]: text }))}
       />
@@ -71,11 +76,12 @@ function Panel() {
 interface DatabaseProps {
   connection: Connection;
   version: number;
+  showTables: boolean;
   sql: string;
   onSql: (sql: string) => void;
 }
 
-function Database({ connection, version, sql, onSql }: DatabaseProps) {
+function Database({ connection, version, showTables, sql, onSql }: DatabaseProps) {
   const [table, setTable] = useState<TableName | null>(null);
   const [tab, setTab] = useState("sql");
   const query = useQuery(connection);
@@ -95,14 +101,18 @@ function Database({ connection, version, sql, onSql }: DatabaseProps) {
     { id: "sql", label: "SQL" },
   ];
   const open = table ? `${tableId(table)} ${version}` : undefined;
+  const content = (
+    <Tabs items={tabs} value={tab} onChange={setTab}>
+      {tab === "data" && table && <Data key={open} connection={connection} table={table} />}
+      {tab === "structure" && table && <Structure key={open} connection={connection} table={table} />}
+      {tab === "sql" && <Sql connection={connection} query={query} text={sql} onText={onSql} />}
+    </Tabs>
+  );
+  if (!showTables) return content;
   return (
-    <Split initialRatio={0.25} minRatio={0.15}>
+    <Split initialRatio={0.3} minRatio={0.15}>
       <Tables key={version} connection={connection} selected={table} onSelect={select} />
-      <Tabs items={tabs} value={tab} onChange={setTab}>
-        {tab === "data" && table && <Data key={open} connection={connection} table={table} />}
-        {tab === "structure" && table && <Structure key={open} connection={connection} table={table} />}
-        {tab === "sql" && <Sql connection={connection} query={query} text={sql} onText={onSql} />}
-      </Tabs>
+      {content}
     </Split>
   );
 }
