@@ -26,7 +26,7 @@
       "fields": [
         {
           "id": "kind",
-          "label": "Database",
+          "label": "Kind",
           "type": "select",
           "required": true,
           "default": "postgres",
@@ -35,16 +35,17 @@
             { "value": "sqlite", "label": "SQLite" }
           ]
         },
-        { "id": "file", "label": "SQLite: full path of the file", "type": "text" },
-        { "id": "host", "label": "PostgreSQL: server", "type": "text" },
-        { "id": "port", "label": "PostgreSQL: port", "type": "number", "default": 5432 },
-        { "id": "database", "label": "PostgreSQL: database", "type": "text" },
-        { "id": "user", "label": "PostgreSQL: user", "type": "text" },
-        { "id": "password", "label": "PostgreSQL: password", "type": "secret" },
+        { "id": "file", "label": "File", "hint": "The full path of the database", "type": "text", "required": true, "show_when": { "field": "kind", "value": "sqlite" } },
+        { "id": "host", "label": "Server", "type": "text", "required": true, "default": "localhost", "show_when": { "field": "kind", "value": "postgres" } },
+        { "id": "port", "label": "Port", "type": "number", "default": 5432, "show_when": { "field": "kind", "value": "postgres" } },
+        { "id": "database", "label": "Database", "hint": "Without it: the one named like the user", "type": "text", "show_when": { "field": "kind", "value": "postgres" } },
+        { "id": "user", "label": "User", "hint": "Best a user that can only read", "type": "text", "required": true, "show_when": { "field": "kind", "value": "postgres" } },
+        { "id": "password", "label": "Password", "type": "secret", "show_when": { "field": "kind", "value": "postgres" } },
         {
           "id": "tls",
-          "label": "PostgreSQL: encryption (TLS)",
+          "label": "Encryption (TLS)",
           "type": "select",
+          "show_when": { "field": "kind", "value": "postgres" },
           "default": "auto",
           "options": [
             { "value": "auto", "label": "Automatic: off on this computer, else verify" },
@@ -53,7 +54,7 @@
             { "value": "verify", "label": "Require and verify the certificate" }
           ]
         },
-        { "id": "ca_file", "label": "PostgreSQL: file with the CA certificate, to verify", "type": "text" }
+        { "id": "ca_file", "label": "File with the CA certificate", "hint": "Only for a private certificate authority", "type": "text", "show_when": { "field": "kind", "value": "postgres" } }
       ]
     }
   },

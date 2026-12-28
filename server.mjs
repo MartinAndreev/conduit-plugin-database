@@ -8,8 +8,8 @@ const MAX_ANSWER_BYTES = 4_000_000;
 const BROWSE_MS = 60_000;
 const QUERY_MS = 300_000;
 
-/** A panel of Conduit shows up to 5000 components, and every cell of a table counts as one. */
-const PANEL = { rows: 500, cells: 4000, chars: 300, bytes: 1_000_000, tables: 1000 };
+/** A panel of Conduit takes up to 2 MB. */
+const PANEL = { rows: 500, cells: 15000, chars: 300, bytes: 1_000_000, tables: 1000 };
 const PANEL_PAGE = { ...PANEL, rows: 100 };
 const AGENT = { rows: 100, cells: 4000, chars: 200, bytes: 30_000, tables: 200 };
 

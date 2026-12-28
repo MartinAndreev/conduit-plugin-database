@@ -2,8 +2,8 @@ import { Button, Row, Spinner, Stack, Table, Text, useEffect, useRef, useState, 
 import { call, problemText, toTable, type Answer, type Connection, type TableName } from "./backend.ts";
 import { Problem } from "./problem.tsx";
 
-/** A panel shows up to 5000 components and 2 MB. Every cell counts as a component. */
-const MAX_CELLS = 4000;
+/** A panel takes up to 2 MB. Every cell needs a little more than its text. */
+const MAX_CELLS = 15_000;
 const MAX_CHARS = 600_000;
 
 export function Data({ connection, table }: { connection: Connection; table: TableName }) {

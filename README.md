@@ -63,7 +63,7 @@ GRANT pg_read_all_data TO conduit_reader;
 ## Limits
 
 - One command at a time. Every run has a new connection: temporary tables, `SET` and open transactions do not stay.
-- The panel shows at most 500 rows of a query and 4000 cells at once, and agents get at most 100 rows. Values are cut to 300 and
+- The panel shows at most 500 rows of a query and 15000 cells at once, and agents get at most 100 rows. Values are cut to 300 and
   200 characters. A note says when something is missing.
 - A query stops after 5 minutes, one of the `query` tool after 1 minute. Stop ends it in the database too.
 - `SHOW` and `PRAGMA` do not run in Run. Use `current_setting('…')` and `pragma_table_info('…')`, or Run with changes.

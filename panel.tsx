@@ -39,7 +39,8 @@ function Panel() {
     host.storage.set(LAST_CONNECTION, id);
   }
 
-  if (problem) return <Problem text={problem} />;
+  // One failed refresh must not close what the user looks at.
+  if (problem && !connections) return <Problem text={problem} />;
   if (!connections) return <Spinner label="Loading" />;
   const connection = connections.find(({ id }) => id === chosen) ?? connections[0];
   if (!connection) {
@@ -47,6 +48,7 @@ function Panel() {
   }
   return (
     <Stack gap="sm">
+      {problem && <Problem text={problem} />}
       <Row gap="sm" wrap>
         <Select
           value={connection.id}
