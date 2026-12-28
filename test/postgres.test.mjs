@@ -153,7 +153,6 @@ describe("PostgreSQL", { skip }, () => {
     "SELECT sneaky()",
     "SELECT nextval('counter')",
     "SELECT setval('counter', 100)",
-    "SELECT lo_from_bytea(0, 'x')",
     "SELECT query_to_xml('DELETE FROM customers RETURNING id', true, true, '')",
     `SELECT query_to_xml($$COPY (SELECT 1) TO '${target}'$$, true, true, '')`,
     "SELECT * FROM customers FOR UPDATE",
@@ -179,6 +178,8 @@ describe("PostgreSQL", { skip }, () => {
     "ANALYZE CREATE TABLE copy AS SELECT 1",
     "ANALYZE SELECT sneaky()",
   ];
+  /** Not refused before PostgreSQL 16, but undone, because nothing here is ever committed. */
+  const undone = "SELECT lo_from_bytea(0, 'x')";
   const state = `SELECT (SELECT count(*) FROM customers) AS customers, (SELECT count(*) FROM pg_class) AS relations,
     (SELECT is_called FROM counter) AS counter, (SELECT count(*) FROM pg_largeobject_metadata) AS objects,
     (SELECT count(*) FROM pg_file_settings WHERE sourcefile LIKE '%auto.conf') AS settings`;
@@ -191,6 +192,7 @@ describe("PostgreSQL", { skip }, () => {
         // Making a plan does not run a command, so some of them may work.
         await sql("sql.read", connection, text, { explain: true }).catch(() => {});
       }
+      await sql("sql.read", connection, undone).catch(() => {});
     }
     assert.deepEqual(await admin(database, state), before);
     assert.equal(existsSync(target), false);
