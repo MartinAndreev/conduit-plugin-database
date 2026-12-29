@@ -14,7 +14,9 @@ Look at PostgreSQL and SQLite databases next to the chat, run SQL, and let agent
 
 ## Install and try
 
-1. Conduit → Settings → Plugins → Install, with the address of this repository. From a local copy:
+It needs a Conduit newer than v0.8.1.
+
+1. Conduit → Settings → Plugins → Install, with `https://github.com/MartinAndreev/conduit-plugin-database`. From a local copy:
    `conduit plugin dev <folder> --once`.
 2. Review and allow it. It needs a process of its own to reach databases, so it runs with all your rights.
 3. Open the plugin in the list and choose **Add connection**. SQLite needs the full path of the file. PostgreSQL needs a server
@@ -93,3 +95,8 @@ TEST_POSTGRES=postgres://postgres:password@localhost:5432/postgres node --test
 | `postgres.mjs`, `sqlite.mjs`, `sqlite-query.mjs` | the two databases |
 | `panel.tsx`, `panel/` | the panel |
 | `vendor/` | the PostgreSQL driver `pg` as one file, with licenses |
+
+## License
+
+[FSL-1.1-MIT](LICENSE.md), like Conduit. Each version becomes MIT two years after its release. The PostgreSQL driver has its
+own licenses, see `vendor/pg.LICENSES.txt`.
