@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
+import { editingTests } from "./editing.mjs";
 import { startPlugin, wait } from "./plugin.mjs";
+import { openTable } from "./sheet.mjs";
 
 const folder = mkdtempSync(join(tmpdir(), "database-plugin-"));
 const file = join(folder, "shop.db");
@@ -179,9 +181,71 @@ test("a stopped change leaves the file as it was", { timeout: 20_000 }, async ()
   assert.deepEqual((await sql("sql.read", "reader", "SELECT count(*) FROM numbers")).rows, [["2000"]]);
 });
 
+const run = (...commands) => {
+  const db = new DatabaseSync(file);
+  for (const command of commands) db.exec(command);
+  db.close();
+};
+
+editingTests({
+  plugin,
+  schema: "main",
+  quote: (name) => `"${name.replaceAll('"', '""')}"`,
+  run: async (...commands) => run(...commands),
+  rows: async (query) => (await sql("sql.read", "reader", query)).rows,
+});
+
+test("editing: values keep their kind, whatever the type of the column says", async () => {
+  run(
+    `CREATE TABLE kinds (id INTEGER PRIMARY KEY, number INTEGER, exact DECIMAL(10, 2), real REAL, day DATE, odd DATE, words TEXT, bytes BLOB, free, mixed TEXT, twice INT AS (number * 2))`,
+    `INSERT INTO kinds VALUES (1, 9223372036854775807, 0.1, 1e300, '2026-01-02', 'soon', '5', x'00ff', 5, x'01'), (2, 1, 5, 1.0, NULL, 1767312000, NULL, NULL, 'x', 'text')`,
+    `CREATE TABLE any_key (k PRIMARY KEY, v TEXT)`,
+    `INSERT INTO any_key VALUES (5, 'number'), ('5', 'text'), (5.5, 'real'), (x'35', 'blob'), ('it''s', 'quote'), (NULL, 'nothing')`,
+  );
+  const kinds = await openTable(plugin, "writer", "main", "kinds");
+  const [one, two] = kinds.page.rows;
+  assert.deepEqual(
+    kinds.page.fields.map((field) => field.editor?.type),
+    ["number", "number", "number", "number", "date", "text", "multiline", undefined, undefined, "multiline", undefined],
+  );
+  assert.deepEqual([one.values.number, one.values.real, two.values.real], ["9223372036854775807", "1e+300", "1.0"]);
+  assert.deepEqual(one.locked.includes("mixed"), true, "a cell with bytes");
+  await kinds.set(one, "number", "-9223372036854775808");
+  await kinds.set(one, "exact", "0.25");
+  await kinds.set(one, "real", null);
+  await kinds.set(one, "words", "7");
+  await kinds.set(two, "words", "");
+  await kinds.save();
+  assert.deepEqual((await sql("sql.read", "reader", "SELECT number, exact, real, quote(words), typeof(number), typeof(exact) FROM kinds")).rows, [
+    ["-9223372036854775808", "0.25", null, "'7'", "integer", "real"],
+    ["1", "5", "1", "''", "integer", "integer"],
+  ]);
+
+  const keys = await openTable(plugin, "writer", "main", "any_key");
+  assert.equal(keys.row("v", "nothing").key, null, "a row whose key is NULL");
+  for (const name of ["number", "text", "real", "blob", "quote"]) await keys.set(keys.row("v", name), "v", `${name}!`);
+  await keys.save();
+  assert.deepEqual(
+    (await sql("sql.read", "reader", "SELECT typeof(k), v FROM any_key ORDER BY rowid")).rows.map((row) => row.join(" ")),
+    ["integer number!", "text text!", "real real!", "blob blob!", "text quote!", "null nothing"],
+  );
+});
+
+test("shows the schema with keys in both directions", async () => {
+  run("CREATE TRIGGER watch AFTER DELETE ON orders BEGIN SELECT 1; END");
+  assert.deepEqual((await plugin.call("schemas.objects", { connection: "reader", schema: "main" })).objects, [{ kind: "trigger", name: "watch" }]);
+  const { links, create } = await plugin.call("tables.describe", { connection: "reader", table: "customers" });
+  const link = { name: "", from: { schema: "main", table: "orders", columns: ["customer"] }, to: { schema: "main", table: "customers", columns: ["id"] } };
+  assert.deepEqual(links, [link]);
+  assert.match(create, /^CREATE TABLE customers/);
+  const map = await plugin.call("schemas.diagram", { connection: "reader", schema: "main" });
+  assert.deepEqual(map.links, [link]);
+  assert.deepEqual(map.tables.find(({ name }) => name === "orders").columns[0], { name: "customer", type: "INTEGER", key: "primary" });
+});
+
 test("explains what is wrong", async () => {
   await assert.rejects(sql("sql.read", "reader", "SELECT wrong"), /no such column: wrong/);
-  await assert.rejects(sql("sql.read", "reader", "  "), /no SQL/);
+  await assert.rejects(sql("sql.read", "reader", "  "), /no SQL or command/);
   await assert.rejects(sql("sql.read", "none", "SELECT 1"), /no connection “none”/);
   await plugin.open("missing", "write", { kind: "sqlite", file: join(folder, "missing.db") });
   await assert.rejects(plugin.call("tables.list", { connection: "missing" }), /does not exist$/);

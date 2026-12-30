@@ -15,6 +15,7 @@ export function startPlugin() {
     output += line;
     const { id, result, error } = JSON.parse(line);
     const { resolve, reject } = waiting.get(id);
+    waiting.delete(id);
     if (error) reject(new Error(error.message));
     else resolve(result);
   });
@@ -32,6 +33,10 @@ export function startPlugin() {
     },
     open(name, access, fields) {
       return this.call("connections.open", { id: `id-${name}`, name, access, fields });
+    },
+    /** Stops every call that did not end yet. */
+    cancelAll() {
+      for (const id of waiting.keys()) send({ method: "$/cancel", params: { id } });
     },
     async stop() {
       child.stdin.end();

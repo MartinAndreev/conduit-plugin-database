@@ -13,14 +13,19 @@ const run = (method) => async (fields, params, limits, signal) => {
     return await ask({ method, file, params, limits }, signal);
   } catch (error) {
     // A stopped change can leave a journal, and SQLite can undo it only when it opens the file for writing.
-    if (method === "write" && signal.aborted) await ask({ method: "recover", file }, AbortSignal.timeout(10_000)).catch(() => {});
+    if (["write", "save"].includes(method) && signal.aborted) await ask({ method: "recover", file }, AbortSignal.timeout(10_000)).catch(() => {});
     throw error;
   }
 };
 
 export const tables = run("tables");
 export const describe = run("describe");
+export const objects = run("objects");
+export const schema = run("schema");
 export const rows = run("rows");
+export const cell = run("cell");
+export const preview = run("preview");
+export const save = run("save");
 export const read = run("read");
 export const write = run("write");
 

@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import pg from "../vendor/pg.cjs";
+import { editingTests } from "./editing.mjs";
 import { startPlugin, wait } from "./plugin.mjs";
+import { openTable } from "./sheet.mjs";
 
 const address = process.env.TEST_POSTGRES;
 const skip = address ? false : "Set TEST_POSTGRES=postgres://superuser:password@localhost:5432/postgres to run the PostgreSQL tests";
@@ -20,7 +19,8 @@ describe("PostgreSQL", { skip }, () => {
     password,
   };
   const database = `plugin_test_${process.pid}`;
-  const folder = mkdtempSync(join(tmpdir(), "database-plugin-"));
+  /** On the computer of the server, which can be a container. */
+  const target = `/tmp/${database}`;
   const plugin = startPlugin();
   const sql = (method, connection, text, more) => plugin.call(method, { connection, sql: text, ...more });
 
@@ -64,7 +64,6 @@ describe("PostgreSQL", { skip }, () => {
   after(async () => {
     await plugin.stop();
     await admin(url.pathname.slice(1) || "postgres", `DROP DATABASE ${database} WITH (FORCE)`);
-    rmSync(folder, { recursive: true });
   });
 
   test("lists and describes tables", async () => {
@@ -129,7 +128,6 @@ describe("PostgreSQL", { skip }, () => {
   });
 
   // Each of these has to fail for the read tool, also on a connection that allows writing and for a superuser.
-  const target = join(folder, "made");
   const writes = [
     "DELETE FROM customers",
     "INSERT INTO customers (id, name) VALUES (1000, 'new') RETURNING id",
@@ -184,6 +182,8 @@ describe("PostgreSQL", { skip }, () => {
     (SELECT is_called FROM counter) AS counter, (SELECT count(*) FROM pg_largeobject_metadata) AS objects,
     (SELECT count(*) FROM pg_file_settings WHERE sourcefile LIKE '%auto.conf') AS settings`;
 
+  const isThere = async (path) => (await admin(database, `SELECT (pg_stat_file('${path}', true)).size IS NOT NULL AS found`))[0].found;
+
   test("reading never changes anything", { timeout: 60_000 }, async () => {
     const before = await admin(database, state);
     for (const connection of ["reader", "writer"]) {
@@ -195,14 +195,15 @@ describe("PostgreSQL", { skip }, () => {
       await sql("sql.read", connection, undone).catch(() => {});
     }
     assert.deepEqual(await admin(database, state), before);
-    assert.equal(existsSync(target), false);
+    assert.equal(await isThere(target), false);
   });
 
   test("a read-only transaction alone would not stop a superuser from COPY TO PROGRAM", async () => {
-    const program = join(folder, "program");
+    const program = `${target}_program`;
     const copy = `COPY (SELECT 1) TO PROGRAM 'cat > ${program}'`;
     await admin(database, "BEGIN TRANSACTION READ ONLY", copy, "ROLLBACK");
-    assert.ok(existsSync(program));
+    assert.ok(await isThere(program));
+    await admin(database, `COPY (SELECT 1) TO PROGRAM 'rm ${program}'`);
     await assert.rejects(admin(database, "BEGIN TRANSACTION READ ONLY", `DECLARE a CURSOR FOR ${copy}`), /syntax error/);
   });
 
@@ -279,6 +280,68 @@ describe("PostgreSQL", { skip }, () => {
     assert.ok(password, "TEST_POSTGRES needs a password");
     assert.equal(plugin.output().includes(password), false);
     assert.equal(plugin.output().includes("not-the-password"), false);
+  });
+
+  editingTests({
+    plugin,
+    schema: "public",
+    quote: (name) => `"${name.replaceAll('"', '""')}"`,
+    run: (...commands) => admin(database, ...commands),
+    rows: async (query) => (await sql("sql.read", "reader", query)).rows,
+  });
+
+  test("editing: values of all types come back as they were", async () => {
+    await admin(
+      database,
+      `CREATE TYPE mood AS ENUM ('good', 'it''s bad');
+       CREATE TABLE types (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, big bigint, exact numeric, real8 float8, made timestamptz, plain timestamp, day date, at time,
+         ok boolean, doc jsonb, raw json, tags text[], mood mood, uid uuid, bytes bytea, twice int GENERATED ALWAYS AS (2) STORED, span interval, short varchar(3) NOT NULL DEFAULT 'a');
+       INSERT INTO types (big, exact, real8, made, plain, day, at, ok, doc, raw, tags, mood, uid, bytes, span) VALUES
+         (9223372036854775807, 12345678901234567890.123456789012345678901234567890, 0.1, '2026-01-02 03:04:05.123456+02', '0044-03-15 01:02:03.000001 BC', '2026-02-03',
+          '23:59:59.999999', true, '{"big": 12345678901234567890.10}', '{"b":1, "a":  1.0}', '{a,"b c",NULL}', 'good', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '\\x00ff', '1 year 2 days 03:04:05.000006')`,
+    );
+    const before = await openTable(plugin, "writer", "public", "types");
+    const [row] = before.page.rows;
+    const why = Object.fromEntries(before.page.fields.filter((field) => field.why).map((field) => [field.name, field.why]));
+    assert.deepEqual(why, { id: "The database makes this value", twice: "The database makes this value", bytes: "Binary values cannot be edited here" });
+    assert.deepEqual(before.field("mood").editor.options, [
+      { value: "good", label: "good" },
+      { value: "it's bad", label: "it's bad" },
+    ]);
+    const types = ["big", "exact", "made", "day", "at", "ok", "doc", "mood", "uid", "short"].map((name) => before.field(name).editor.type);
+    assert.deepEqual(types, ["number", "number", "datetime", "date", "time", "boolean", "json", "select", "text", "text"]);
+    assert.equal(row.values.exact, "12345678901234567890.123456789012345678901234567890");
+    assert.match(row.values.made, /\.123456\+/);
+    // Every old value has to be found again, exactly as it was shown.
+    for (const { name, editor } of before.page.fields) if (editor) await before.set(row, name, name === "short" ? "b" : null);
+    await before.save();
+    // And the same texts give the same values.
+    const empty = await openTable(plugin, "writer", "public", "types");
+    for (const { name, editor } of empty.page.fields) if (editor) await empty.set(empty.page.rows[0], name, row.values[name]);
+    await empty.save();
+    const after = await openTable(plugin, "writer", "public", "types");
+    assert.deepEqual(after.page.rows[0].values, row.values);
+    await after.set(after.page.rows[0], "short", "too long");
+    await assert.rejects(after.save(), /value too long.*\nNothing was saved/s);
+  });
+
+  test("shows schemas: objects, keys in both directions, a diagram", async () => {
+    const { objects } = await plugin.call("schemas.objects", { connection: "reader", schema: "public" });
+    assert.deepEqual(
+      objects.find((object) => object.kind === "enum"),
+      { kind: "enum", name: "mood", values: ["good", "it's bad"] },
+    );
+    assert.ok(objects.some(({ kind, name }) => kind === "sequence" && name === "counter"));
+    assert.ok(objects.some(({ kind, name }) => kind === "procedure" && name === "ends_transaction()"));
+    const customers = await plugin.call("tables.describe", { connection: "reader", schema: "public", table: "customers" });
+    const link = { from: { schema: 'Odd "schema', table: "a table", columns: ["customer"] }, to: { schema: "public", table: "customers", columns: ["id"] } };
+    assert.deepEqual(customers.links.map(({ from, to }) => ({ from, to })), [link]);
+    const view = await plugin.call("tables.describe", { connection: "reader", schema: "public", table: "names" });
+    assert.match(view.create, /^CREATE VIEW "public"."names" AS\n SELECT .*name/);
+    const odd = await plugin.call("schemas.diagram", { connection: "reader", schema: 'Odd "schema' });
+    assert.deepEqual(odd.tables, [{ schema: 'Odd "schema', name: "a table", columns: [{ name: "customer", type: "integer", key: "foreign" }, { name: "a b", type: "integer" }] }]);
+    const all = await plugin.call("schemas.names", { connection: "reader" });
+    assert.ok(all.tables.length > 5 && all.links.length === 1);
   });
 
   const noTls = skip || (process.env.TEST_POSTGRES_CA ? false : "Set TEST_POSTGRES_CA to the CA certificate of a server with TLS for localhost");

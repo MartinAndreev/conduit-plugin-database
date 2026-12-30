@@ -2,22 +2,33 @@
   "schema_version": 2,
   "id": "conduit.database",
   "name": "Database",
-  "version": "0.1.0",
-  "description": "Look at PostgreSQL and SQLite databases and run SQL, for you and for agents",
+  "version": "0.2.0",
+  "description": "Look at PostgreSQL, MySQL, SQLite, MongoDB and Redis databases, edit rows, draw schemas and run queries, for you and for agents",
   "author": "Conduit",
+  "min_conduit_version": "0.10.0",
   "execution": "trusted-process",
+  "permissions": ["clipboard.write"],
   "backend": {
     "transport": "stdio_jsonrpc",
     "command": "node",
     "args": ["--disable-warning=ExperimentalWarning", "server.mjs"],
+    "start": "on_demand",
     "methods": [
+      { "name": "databases.kinds", "access": "read" },
       { "name": "databases.list", "access": "read" },
       { "name": "tables.list", "access": "read", "timeout_ms": 70000 },
       { "name": "tables.describe", "access": "read", "timeout_ms": 70000 },
       { "name": "tables.rows", "access": "read", "timeout_ms": 70000 },
+      { "name": "tables.cell", "access": "read", "timeout_ms": 70000 },
+      { "name": "schemas.objects", "access": "read", "timeout_ms": 70000 },
+      { "name": "schemas.diagram", "access": "read", "timeout_ms": 70000 },
+      { "name": "schemas.names", "access": "read", "timeout_ms": 70000 },
+      { "name": "changes.preview", "access": "read", "timeout_ms": 70000 },
+      { "name": "changes.save", "access": "write", "timeout_ms": 310000 },
       { "name": "sql.read", "access": "read", "timeout_ms": 310000 },
       { "name": "sql.write", "access": "write", "timeout_ms": 310000 },
       { "name": "agent.tables", "access": "read", "timeout_ms": 70000 },
+      { "name": "agent.describe", "access": "read", "timeout_ms": 70000 },
       { "name": "agent.read", "access": "read", "timeout_ms": 70000 },
       { "name": "agent.write", "access": "write", "timeout_ms": 310000 }
     ],
@@ -32,20 +43,81 @@
           "default": "postgres",
           "options": [
             { "value": "postgres", "label": "PostgreSQL" },
-            { "value": "sqlite", "label": "SQLite" }
+            { "value": "mysql", "label": "MySQL" },
+            { "value": "sqlite", "label": "SQLite" },
+            { "value": "mongodb", "label": "MongoDB" },
+            { "value": "redis", "label": "Redis" }
           ]
         },
-        { "id": "file", "label": "File", "hint": "The full path of the database", "type": "text", "required": true, "show_when": { "field": "kind", "value": "sqlite" } },
-        { "id": "host", "label": "Server", "type": "text", "required": true, "default": "localhost", "show_when": { "field": "kind", "value": "postgres" } },
-        { "id": "port", "label": "Port", "type": "number", "default": 5432, "show_when": { "field": "kind", "value": "postgres" } },
-        { "id": "database", "label": "Database", "hint": "Without it: the one named like the user", "type": "text", "show_when": { "field": "kind", "value": "postgres" } },
-        { "id": "user", "label": "User", "hint": "Best a user that can only read", "type": "text", "required": true, "show_when": { "field": "kind", "value": "postgres" } },
-        { "id": "password", "label": "Password", "type": "secret", "show_when": { "field": "kind", "value": "postgres" } },
+        {
+          "id": "file",
+          "label": "File",
+          "hint": "The full path of the database",
+          "type": "text",
+          "required": true,
+          "show_when": { "field": "kind", "value": "sqlite" }
+        },
+        {
+          "id": "host",
+          "label": "Server",
+          "type": "text",
+          "required": true,
+          "default": "localhost",
+          "show_when": { "field": "kind", "values": ["postgres", "mysql", "mongodb", "redis"] }
+        },
+        {
+          "id": "port",
+          "label": "Port",
+          "hint": "Empty for the usual one",
+          "type": "number",
+          "show_when": { "field": "kind", "values": ["postgres", "mysql", "mongodb", "redis"] }
+        },
+        {
+          "id": "user",
+          "label": "User",
+          "hint": "Best a user that can only read. PostgreSQL and MySQL need one",
+          "type": "text",
+          "show_when": { "field": "kind", "values": ["postgres", "mysql", "mongodb", "redis"] }
+        },
+        {
+          "id": "password",
+          "label": "Password",
+          "type": "secret",
+          "show_when": { "field": "kind", "values": ["postgres", "mysql", "mongodb", "redis"] }
+        },
+        {
+          "id": "database",
+          "label": "Database",
+          "hint": "Empty for the usual one. For Redis its number",
+          "type": "text",
+          "show_when": { "field": "kind", "values": ["postgres", "mysql", "mongodb", "redis"] }
+        },
+        {
+          "id": "auth_database",
+          "label": "Database of the user",
+          "hint": "Where the user was made, usually admin",
+          "type": "text",
+          "show_when": { "field": "kind", "value": "mongodb" }
+        },
+        {
+          "id": "replica_set",
+          "label": "Name of the replica set",
+          "hint": "With it, the server can be several: a:27017,b:27017",
+          "type": "text",
+          "show_when": { "field": "kind", "value": "mongodb" }
+        },
+        {
+          "id": "srv",
+          "label": "Address from DNS",
+          "hint": "For addresses that start with mongodb+srv://, like in Atlas",
+          "type": "boolean",
+          "show_when": { "field": "kind", "value": "mongodb" }
+        },
         {
           "id": "tls",
           "label": "Encryption (TLS)",
           "type": "select",
-          "show_when": { "field": "kind", "value": "postgres" },
+          "show_when": { "field": "kind", "values": ["postgres", "mysql", "mongodb", "redis"] },
           "default": "auto",
           "options": [
             { "value": "auto", "label": "Automatic: off on this computer, else verify" },
@@ -54,7 +126,13 @@
             { "value": "verify", "label": "Require and verify the certificate" }
           ]
         },
-        { "id": "ca_file", "label": "File with the CA certificate", "hint": "Only for a private certificate authority", "type": "text", "show_when": { "field": "kind", "value": "postgres" } }
+        {
+          "id": "ca_file",
+          "label": "File with the CA certificate",
+          "hint": "Only for a private certificate authority",
+          "type": "text",
+          "show_when": { "field": "kind", "values": ["postgres", "mysql", "mongodb", "redis"] }
+        }
       ]
     }
   },
@@ -72,66 +150,60 @@
     "tools": [
       {
         "name": "list_connections",
-        "description": "Lists the database connections of the user: name, kind (postgres or sqlite) and access (read or write). Start here: the other tools need the name of a connection.",
+        "description": "Lists the database connections of the user: name, kind (postgres, mysql, sqlite, mongodb or redis) and access (read or write). Start here: the other tools need the name of a connection.",
         "access": "read",
         "method": "databases.list",
         "input_schema": { "type": "object", "properties": {} }
       },
       {
         "name": "list_tables",
-        "description": "Lists up to 200 tables and views of a connection with their schema. Use `filter` when there are more.",
+        "description": "Lists up to 200 tables and views of a connection with their schema. For mongodb these are collections, with the database as schema. For redis they are keys, with their type as kind. Use `filter` when there are more.",
         "access": "read",
         "method": "agent.tables",
         "input_schema": {
           "type": "object",
-          "properties": {
-            "connection": { "type": "string", "description": "Name of the connection" },
-            "filter": { "type": "string", "description": "Only tables with this text in the name" }
-          },
+          "properties": { "connection": { "type": "string", "description": "Name of the connection" }, "filter": { "type": "string", "description": "Only tables with this text in the name. For redis also a pattern like user:*" } },
           "required": ["connection"]
         }
       },
       {
         "name": "describe_table",
-        "description": "Returns columns with types, keys and indexes of one table or view. Use it before you write a query.",
+        "description": "Returns columns with types, keys, foreign keys and indexes of one table or view. For mongodb the fields and types come from a sample of documents. For redis it tells type, size and expiry of a key. Use it before you write a query.",
         "access": "read",
-        "method": "tables.describe",
+        "method": "agent.describe",
         "input_schema": {
           "type": "object",
           "properties": {
             "connection": { "type": "string", "description": "Name of the connection" },
-            "table": { "type": "string", "description": "Name of the table, without the schema" },
-            "schema": { "type": "string", "description": "PostgreSQL only. Without it the search path decides" }
+            "table": { "type": "string", "description": "Name of the table, collection or key, without the schema" },
+            "schema": { "type": "string", "description": "PostgreSQL: without it the search path decides. MySQL and MongoDB: the database, without it the one of the connection" }
           },
           "required": ["connection", "table"]
         }
       },
       {
         "name": "query",
-        "description": "Runs one SELECT, VALUES or WITH … SELECT and returns at most 100 rows, with long values cut; a note says when something is missing. It can never change data. For SHOW and PRAGMA use functions: current_setting('…') in PostgreSQL, pragma_…() in SQLite.",
+        "description": "Runs one query and returns at most 100 rows, with long values cut; a note says when something is missing. It can never change data. What `sql` is depends on the kind of the connection. postgres, mysql, sqlite: one SELECT, VALUES or WITH … SELECT; for SHOW and PRAGMA use functions, current_setting('…') in PostgreSQL and pragma_…() in SQLite. mongodb: db.<collection>.find({…}).sort({…}).limit(n), .aggregate([…]), .countDocuments({…}), .distinct(\"field\"), or a command as JSON; ObjectId(\"…\") and ISODate(\"…\") work, other JavaScript does not. redis: one command that reads, like HGETALL user:1 or SCAN 0 MATCH user:* COUNT 100; KEYS does not work.",
         "access": "read",
         "method": "agent.read",
         "input_schema": {
           "type": "object",
           "properties": {
             "connection": { "type": "string", "description": "Name of the connection" },
-            "sql": { "type": "string", "description": "One query in the dialect of the database" },
-            "explain": { "type": "boolean", "description": "Return the plan of the query instead of its rows" }
+            "sql": { "type": "string", "description": "One query in the language of the database" },
+            "explain": { "type": "boolean", "description": "Return the plan of the query instead of its rows. Not for redis" }
           },
           "required": ["connection", "sql"]
         }
       },
       {
         "name": "change_data",
-        "description": "Runs one SQL command that changes data or structure, like INSERT, UPDATE, DELETE or CREATE TABLE. The user sees the exact SQL and has to agree. Works only when list_connections shows access write. For reading use query.",
+        "description": "Runs one command that changes data or structure. The user sees the exact text and has to agree. Works only when list_connections shows access write. For reading use query. `sql` is for postgres, mysql, sqlite: one command like INSERT, UPDATE, DELETE or CREATE TABLE. mongodb: db.<collection>.insertOne({…}), insertMany, updateOne, updateMany, replaceOne, deleteOne, deleteMany, createIndex, or a command as JSON. redis: one command, like SET key value.",
         "access": "write",
         "method": "agent.write",
         "input_schema": {
           "type": "object",
-          "properties": {
-            "connection": { "type": "string", "description": "Name of the connection" },
-            "sql": { "type": "string", "description": "One command, formatted so that a person can read it" }
-          },
+          "properties": { "connection": { "type": "string", "description": "Name of the connection" }, "sql": { "type": "string", "description": "One command, formatted so that a person can read it" } },
           "required": ["connection", "sql"]
         }
       }
