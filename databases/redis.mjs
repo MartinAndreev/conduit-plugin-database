@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { changeProblem, conflict, inOrder, NOTHING_SAVED } from "./changes.mjs";
 import { connectProblem, NO_DATABASE, NO_TLS, stoppable, tls, WRONG_PASSWORD } from "./network.mjs";
 import { Page, placeOf, wholeValue } from "./page.mjs";
+import { reuse } from "./pool.mjs";
 import { RedisClient, RedisError } from "./redis-client.mjs";
 
 /** How long to look for keys. A server can have millions of them. */
@@ -28,7 +29,7 @@ export async function write(fields, { sql }, limits, signal) {
 }
 
 export async function tables(fields, { filter = "" }, limits, signal) {
-  return session(fields, signal, async (client) => {
+  return browse(fields, signal, async (client) => {
     const names = new Set();
     const pattern = /[*?]/.test(filter) ? filter : `*${filter.replace(/[[\]\\^]/g, "\\$&")}*`;
     const end = Date.now() + SCAN_MS;
@@ -50,7 +51,7 @@ export async function tables(fields, { filter = "" }, limits, signal) {
 }
 
 export async function describe(fields, { table }, limits, signal) {
-  return session(fields, signal, async (client) => {
+  return browse(fields, signal, async (client) => {
     const type = await typeOf(client, table);
     const optional = async (...words) => client.call(...words).then((value) => value && String(value), () => null);
     const counts = { string: "STRLEN", hash: "HLEN", list: "LLEN", set: "SCARD", zset: "ZCARD", stream: "XLEN" };
@@ -74,7 +75,7 @@ export async function describe(fields, { table }, limits, signal) {
 }
 
 export async function rows(fields, { table, offset }, limits, signal) {
-  return session(fields, signal, async (client) => {
+  return browse(fields, signal, async (client) => {
     const type = await typeOf(client, table);
     const shape = TYPES[type];
     if (!shape) throw new Error(`Values of the type ${type} cannot be shown here. Use a command.`);
@@ -109,7 +110,7 @@ const field = ({ editor, ...rest }) => ({ ...rest, unset: "", editor: editor && 
 
 /** The whole value of one cell. */
 export async function cell(fields, { table, key, column }, limits, signal) {
-  return session(fields, signal, async (client) => {
+  return browse(fields, signal, async (client) => {
     const now = await TYPES[await typeOf(client, table)].now(client, table, key ?? {});
     if (!now) throw conflict({ key }, null, "");
     const value = textOf(now[column]);
@@ -473,18 +474,29 @@ function quoteWord(word) {
   return `"${text.replace(/["\\]/g, "\\$&").replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll("\t", "\\t")}"`;
 }
 
-/** Every call has a connection of its own, so nothing that a command sets can stay for the next one. */
+/** A command of the user or of an agent has a connection of its own, so nothing that it sets can stay for the next one. */
 async function session(fields, signal, work) {
   signal.throwIfAborted();
   const client = await connect(fields, signal);
+  try {
+    return await inSession(signal, client, work);
+  } finally {
+    client.destroy();
+  }
+}
+
+/** For commands of the plugin, which only read and set nothing: with a connection that is used again. */
+const browse = (fields, signal, work) => reuse(server, fields, signal, (client) => inSession(signal, client, work));
+
+const server = { connect, close: (client) => client.destroy(), check: (client) => client.call("PING") };
+
+async function inSession(signal, client, work) {
   const destroy = () => client.destroy();
   try {
     return await stoppable(signal, { cancel: async () => destroy(), destroy }, () => work(client));
   } catch (error) {
     if (error.code === "MOVED" || error.code === "ASK") throw new Error("The server is a part of a Redis cluster, and the key is on another one. Connect to that one.");
     throw error;
-  } finally {
-    destroy();
   }
 }
 

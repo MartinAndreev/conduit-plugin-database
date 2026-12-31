@@ -1,5 +1,6 @@
 import { changeProblem, conflict, inOrder, NO_KEY, NOTHING_SAVED } from "./changes.mjs";
 import { CONNECT_MS, connectProblem, NO_TLS, SERVER_LIMIT_MS, stoppable, tls, WRONG_PASSWORD } from "./network.mjs";
+import { reuse } from "./pool.mjs";
 import { Page, placeOf, wholeValue } from "./page.mjs";
 import { checkRead, parseCommand, shellText, withLimit } from "./mongodb-query.mjs";
 import { EDITORS, EXACT, fromText, parseValue, textOf, toJson, typeOf } from "./mongodb-values.mjs";
@@ -87,7 +88,7 @@ function pageOf(documents, limits) {
 }
 
 export async function tables(fields, { filter = "" }, limits, signal) {
-  return session(fields, signal, async (server) => {
+  return browse(fields, signal, async (server) => {
     const current = databaseOf(fields);
     const names = await server.client
       .db("admin")
@@ -108,7 +109,7 @@ export async function tables(fields, { filter = "" }, limits, signal) {
 }
 
 export async function describe(fields, { schema, table }, limits, signal) {
-  return session(fields, signal, async (server) => {
+  return browse(fields, signal, async (server) => {
     const { collection, options, type } = await findCollection(server, schema ?? databaseOf(fields), table);
     const { documents } = await firstOf(collection.aggregate([{ $sample: { size: SAMPLE } }], server.options), SAMPLE);
     const indexes = type === "view" ? [] : await collection.listIndexes(server.options).toArray();
@@ -151,7 +152,7 @@ function fieldsSeen(documents) {
 }
 
 export async function rows(fields, { schema, table, offset, sort }, limits, signal) {
-  return session(fields, signal, async (server) => {
+  return browse(fields, signal, async (server) => {
     const { collection, type } = await findCollection(server, schema ?? databaseOf(fields), table);
     const start = placeOf(offset);
     const order = sort ? { [sort.column]: sort.direction === "desc" ? -1 : 1, ...(sort.column === "_id" ? {} : { _id: 1 }) } : { _id: 1 };
@@ -200,7 +201,7 @@ function field(name, documents) {
 
 /** The whole value of one field, or without `column` the whole document as Extended JSON. */
 export async function cell(fields, { schema, table, key, column }, limits, signal) {
-  return session(fields, signal, async (server) => {
+  return browse(fields, signal, async (server) => {
     const { collection } = await findCollection(server, schema ?? databaseOf(fields), table);
     const document = await collection.findOne({ _id: parseValue(key._id) }, { ...server.options, collation: SIMPLE });
     if (!document) throw conflict({ key }, null, "");
@@ -311,28 +312,42 @@ async function findCollection({ client, options }, schema, name) {
   return { collection: db.collection(name), type: found.type ?? "collection", options: found.options ?? {} };
 }
 
-/** Every call has a connection and a session of its own. The session is what the server stops. */
+/** A command of the user or of an agent, and a change, has a connection of its own. */
 async function session(fields, signal, work) {
   signal.throwIfAborted();
   const client = await connect(fields, signal);
+  try {
+    return await inSession(fields, signal, client, work);
+  } finally {
+    close(client);
+  }
+}
+
+/** For queries of the plugin, which only read: with a client that is used again. It is a pool itself, so all calls share one. */
+const browse = (fields, signal, work) => reuse(server, fields, signal, (client) => inSession(fields, signal, client, work));
+
+const close = (client) => void client.close(true).catch(() => {});
+
+const server = { share: Infinity, connect, close, check: (client) => client.db("admin").command({ ping: 1 }) };
+
+/** Every call has a session of its own, which is what the server stops. */
+async function inSession(fields, signal, client, work) {
   const one = client.startSession();
   const cancel = async () => {
     const other = await connect(fields, AbortSignal.timeout(CONNECT_MS));
     try {
       await other.db("admin").command({ killSessions: [one.id] });
     } finally {
-      other.close(true).catch(() => {});
+      close(other);
     }
   };
-  const destroy = () => client.close(true).catch(() => {});
   try {
-    return await stoppable(signal, { cancel, destroy }, () => work({ client, options: { session: one, ...EXACT } }));
+    return await stoppable(signal, { cancel, destroy: () => close(client) }, () => work({ client, options: { session: one, ...EXACT } }));
   } catch (error) {
     throw error instanceof MongoError ? new Error(problemText(error)) : error;
   } finally {
     // Ends an open transaction too, without saving it.
     await one.endSession().catch(() => {});
-    destroy();
   }
 }
 

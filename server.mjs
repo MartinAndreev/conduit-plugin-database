@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import { describeKinds, driverOf } from "./databases/kinds.mjs";
+import { closeIdle, forget, forgetAll } from "./databases/pool.mjs";
 
 const MAX_ANSWER_BYTES = 4_000_000;
 const BROWSE_MS = 60_000;
@@ -20,10 +21,12 @@ const running = new Map();
 const methods = {
   "health.ping": () => ({ ok: true }),
   "connections.open": (connection) => {
+    forget(connections.get(connection.id)?.fields);
     connections.set(connection.id, connection);
     return {};
   },
   "connections.close": ({ id }) => {
+    forget(connections.get(id)?.fields);
     connections.delete(id);
     return {};
   },
@@ -59,6 +62,7 @@ async function call(action, params, limits, ms, stopped) {
   const driver = await driverOf(fields.kind);
   if (!driver[action]) throw new Error("This kind of database cannot do that");
   const timeout = AbortSignal.timeout(ms);
+  if (action === "write") closeIdle();
   try {
     return await driver[action](fields, params, limits, AbortSignal.any([stopped, timeout]));
   } catch (error) {
@@ -104,3 +108,4 @@ for await (const line of createInterface({ input: process.stdin })) {
 
 // Conduit has gone. The queries that still run have to stop too, and the process ends after the last one.
 for (const stop of running.values()) stop.abort();
+forgetAll();

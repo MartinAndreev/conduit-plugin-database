@@ -3,6 +3,10 @@
 **Run** in the panel and the `query` tool of agents always read, also on a connection with writing on. **Run with changes…**
 and the `change_data` tool show the text and ask first.
 
+Each of these runs has a connection of its own, which is closed at the end. So nothing that one leaves behind, like a setting, a
+lock or an open transaction, can reach the next one. Only the queries that the plugin itself writes, for the tree, the structure
+and the rows, use connections again. They only read, and the server resets the connection after each.
+
 The plugin does not guess from the text of a query. What refuses a change depends on the database:
 
 - **PostgreSQL**: a new connection and a read-only transaction that is never committed. The query runs as

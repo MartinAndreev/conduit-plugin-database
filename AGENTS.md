@@ -17,8 +17,10 @@ This folder is a plugin for Conduit. There is no build step and there are no pac
 - `databases/kinds.mjs` says what each database can do and which functions every driver has. Read it first. A new database is
   a new driver, an entry there and an option in `plugin.json`. Neither `server.mjs` nor the panel ask which database it is:
   they use `can` and what a driver answers.
-- A driver is loaded when it is first used. Every call opens a connection of its own and closes it, because Conduit stops the
-  process when it is idle, and nothing that a query sets may stay for the next one.
+- A driver is loaded when it is first used. `read`, `write` and `save` open a connection of their own with `session` and close it,
+  because nothing that a query sets may stay for the next one. Queries that the plugin writes itself use `browse`, which takes a
+  connection from `databases/pool.mjs`. Never run a text of the user or of an agent there. Every trip to a far server counts, so
+  ask for several things at once.
 - `read` must never change data, and the database has to refuse it, not a guess from the text. A new way to write on a read-only
   connection belongs in the lists of commands in `test/`. What cannot be stopped belongs in `SAFETY.md`.
 - Never use `eval`, `Function` or `vm`. A MongoDB command is parsed as data.

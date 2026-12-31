@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import { changeProblem, conflict, currentRow, inOrder, NO_KEY, NOTHING_SAVED, statement } from "./changes.mjs";
 import { CONNECT_MS, connectProblem, isThisComputer, MAX_BYTES, NO_DATABASE, NO_TLS, SERVER_LIMIT_MS, stoppable, tls, TOO_BIG, WRONG_PASSWORD } from "./network.mjs";
+import { reuse } from "./pool.mjs";
 import { DEFAULT, Page, placeOf, wholeValue } from "./page.mjs";
 import mysql from "../vendor/mysql2.cjs";
 
@@ -27,8 +28,7 @@ export async function write(fields, { sql }, limits, signal) {
 }
 
 export async function tables(fields, { filter = "" }, limits, signal) {
-  return session(fields, signal, async (connection) => {
-    await beginReadOnly(connection);
+  return browse(fields, signal, async (connection) => {
     const found = await rowsOf(
       connection,
       `SELECT TABLE_SCHEMA AS \`schema\`, TABLE_NAME AS name, IF(TABLE_TYPE LIKE '%VIEW', 'view', 'table') AS kind
@@ -43,8 +43,7 @@ export async function tables(fields, { filter = "" }, limits, signal) {
 
 /** What a schema has besides tables, by name only. */
 export async function objects(fields, { schema }, limits, signal) {
-  return session(fields, signal, async (connection) => {
-    await beginReadOnly(connection);
+  return browse(fields, signal, async (connection) => {
     const found = await rowsOf(
       connection,
       `SELECT LOWER(ROUTINE_TYPE) AS kind, ROUTINE_NAME AS name FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?
@@ -58,8 +57,7 @@ export async function objects(fields, { schema }, limits, signal) {
 }
 
 export async function describe(fields, { schema = null, table }, limits, signal) {
-  return session(fields, signal, async (connection) => {
-    await beginReadOnly(connection);
+  return browse(fields, signal, async (connection) => {
     const found = await findTable(connection, schema, table);
     const where = [found.schema, found.name];
     const cut = (text) => text?.slice(0, limits.chars) ?? null;
@@ -81,9 +79,8 @@ export async function describe(fields, { schema = null, table }, limits, signal)
     );
     const links = await foreignKeys(connection, "(TABLE_SCHEMA = ? AND TABLE_NAME = ?) OR (REFERENCED_TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME = ?)", [...where, ...where]);
     const own = links.filter(({ from }) => from.schema === found.schema && from.table === found.name);
-    const columns = await columnsOf(connection, found);
     return {
-      columns: columns.map(({ name, type, nullable, preset }) => ({ name, type, nullable, default: cut(preset) })),
+      columns: found.columns.map(({ name, type, nullable, preset }) => ({ name, type, nullable, default: cut(preset) })),
       keys: [
         ...groups(keys, "name").map(([{ name, type }, ...rest]) => ({
           name: type === "PRIMARY KEY" ? "" : name,
@@ -136,8 +133,7 @@ async function foreignKeys(connection, condition, values) {
 
 /** Tables with their columns and the foreign keys between them, of one schema or of all. */
 export async function schema(fields, { schema: name = null }, limits, signal) {
-  return session(fields, signal, async (connection) => {
-    await beginReadOnly(connection);
+  return browse(fields, signal, async (connection) => {
     const found = await rowsOf(
       connection,
       `SELECT TABLE_SCHEMA AS \`schema\`, TABLE_NAME AS name FROM information_schema.TABLES
@@ -169,11 +165,10 @@ export async function schema(fields, { schema: name = null }, limits, signal) {
 }
 
 export async function rows(fields, { schema = null, table, offset, sort }, limits, signal) {
-  return session(fields, signal, async (connection) => {
-    await beginReadOnly(connection);
+  return browse(fields, signal, async (connection) => {
     const found = await findTable(connection, schema, table);
-    const columns = await columnsOf(connection, found);
-    const { key, why } = await keyOf(connection, found);
+    const { columns } = found;
+    const { key, why } = keyOf(found);
     const byName = Object.fromEntries(columns.map((column) => [column.name, column]));
     const order = (key ?? []).map(quote);
     if (sort) order.unshift(`${quote(sort.column)} ${sort.direction === "desc" ? "DESC" : "ASC"}`);
@@ -193,20 +188,18 @@ export async function rows(fields, { schema = null, table, offset, sort }, limit
 
 /** The whole value of one cell. */
 export async function cell(fields, { schema = null, table, key, column }, limits, signal) {
-  return session(fields, signal, async (connection) => {
-    await beginReadOnly(connection);
+  return browse(fields, signal, async (connection) => {
     const found = await findTable(connection, schema, table);
-    const now = await currentValues(connection, found, dialectOf(await columnsOf(connection, found)), { key, old: { [column]: null } });
+    const now = await currentValues(connection, found, dialectOf(found.columns), { key, old: { [column]: null } });
     if (!now) throw conflict({ key }, null, "");
     return wholeValue(now[column]);
   });
 }
 
 export async function preview(fields, { schema, table, changes }, limits, signal) {
-  return session(fields, signal, async (connection) => {
-    await beginReadOnly(connection);
+  return browse(fields, signal, async (connection) => {
     const found = await findTable(connection, schema, table);
-    const dialect = dialectOf(await columnsOf(connection, found));
+    const dialect = dialectOf(found.columns);
     return { statements: inOrder(changes).map((change) => statement(dialect, nameOf(found), change).shown), note: "" };
   });
 }
@@ -215,9 +208,9 @@ export async function save(fields, { schema, table, changes }, limits, signal) {
   return session(fields, signal, async (connection) => {
     const found = await findTable(connection, schema, table);
     // Checked again, because without transactions a conflict could not take back the changes before it.
-    const { why } = await keyOf(connection, found);
+    const { why } = keyOf(found);
     if (why) throw new Error(why);
-    const dialect = dialectOf(await columnsOf(connection, found));
+    const dialect = dialectOf(found.columns);
     // Or MySQL would cut a text that is too long and save the rest.
     await command(connection, "SET SESSION sql_mode = CONCAT(@@sql_mode, ',STRICT_ALL_TABLES')");
     await command(connection, "START TRANSACTION");
@@ -326,54 +319,49 @@ function dialectOf(columns) {
   };
 }
 
+/** The table with its columns and unique keys, in one trip to the server. */
 async function findTable(connection, schema, table) {
+  const of = "WHERE x.TABLE_SCHEMA = t.TABLE_SCHEMA AND x.TABLE_NAME = t.TABLE_NAME";
   const [found] = await rowsOf(
     connection,
     `SELECT t.TABLE_SCHEMA AS \`schema\`, t.TABLE_NAME AS name, IF(t.TABLE_TYPE LIKE '%VIEW', 'view', 'table') AS kind, t.ENGINE AS engine,
-       e.TRANSACTIONS AS transactions, CAST(t.TABLE_ROWS AS CHAR) AS count, CAST(t.DATA_LENGTH + t.INDEX_LENGTH AS CHAR) AS size, t.TABLE_COMMENT AS comment
+       e.TRANSACTIONS AS transactions, CAST(t.TABLE_ROWS AS CHAR) AS count, CAST(t.DATA_LENGTH + t.INDEX_LENGTH AS CHAR) AS size, t.TABLE_COMMENT AS comment,
+       (SELECT JSON_ARRAYAGG(JSON_OBJECT('place', ORDINAL_POSITION, 'name', COLUMN_NAME, 'base', DATA_TYPE, 'type', COLUMN_TYPE, 'nullable', IS_NULLABLE,
+          'preset', COLUMN_DEFAULT, 'extra', EXTRA, 'charset', CHARACTER_SET_NAME)) FROM information_schema.COLUMNS x ${of}) AS columns,
+       (SELECT JSON_ARRAYAGG(JSON_OBJECT('place', SEQ_IN_INDEX, 'name', INDEX_NAME, 'col', COLUMN_NAME, 'nullable', NULLABLE, 'part', SUB_PART))
+          FROM information_schema.STATISTICS x ${of} AND NON_UNIQUE = 0) AS parts
      FROM information_schema.TABLES t LEFT JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE
      WHERE t.TABLE_SCHEMA = COALESCE(?, DATABASE()) AND t.TABLE_NAME = ?`,
     [schema, table],
   );
   if (!found) throw new Error(`There is no table ${schema ? `${schema}.` : ""}${table}`);
-  return found;
-}
-
-async function columnsOf(connection, { schema, name }) {
-  const found = await rowsOf(
-    connection,
-    `SELECT COLUMN_NAME AS name, DATA_TYPE AS base, COLUMN_TYPE AS type, IS_NULLABLE AS nullable, COLUMN_DEFAULT AS preset, EXTRA AS extra, CHARACTER_SET_NAME AS charset
-     FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`,
-    [schema, name],
-  );
-  return found.map(({ nullable, extra, ...column }) => ({
+  // MySQL makes these lists in any order.
+  const list = (text) => (JSON.parse(text) ?? []).sort((a, b) => a.place - b.place);
+  const columns = list(found.columns).map(({ nullable, extra, ...column }) => ({
     ...column,
     base: column.base.toLowerCase(),
     nullable: nullable === "YES",
     generated: / GENERATED\b/i.test(extra),
     filled: column.preset !== null || /auto_increment|DEFAULT_GENERATED/i.test(extra),
   }));
+  return { ...found, columns, parts: list(found.parts) };
 }
 
 /** Which columns tell the rows apart, or why the rows cannot be edited. */
-async function keyOf(connection, { schema, name, kind, engine, transactions }) {
+function keyOf({ kind, engine, transactions, parts }) {
   if (kind === "view") return { why: "A view cannot be edited here. Edit its tables." };
-  const parts = await rowsOf(
-    connection,
-    `SELECT INDEX_NAME AS name, COLUMN_NAME AS col, NULLABLE AS nullable, SUB_PART AS part FROM information_schema.STATISTICS
-     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND NON_UNIQUE = 0 ORDER BY INDEX_NAME <> 'PRIMARY', INDEX_NAME, SEQ_IN_INDEX`,
-    [schema, name],
-  );
   const usable = groups(parts, "name").filter((index) => index.every((part) => part.col !== null && part.nullable !== "YES" && part.part === null));
-  usable.sort((a, b) => (b[0].name === "PRIMARY") - (a[0].name === "PRIMARY") || a.length - b.length);
+  usable.sort((a, b) => (b[0].name === "PRIMARY") - (a[0].name === "PRIMARY") || a.length - b.length || (a[0].name < b[0].name ? -1 : 1));
   const key = usable[0]?.map((part) => part.col);
   if (!key) return { why: NO_KEY };
   if (transactions !== "YES") return { key, why: `Rows cannot be edited here, because the engine ${engine} has no transactions.` };
   return { key };
 }
 
+const LIMIT_TIME = `SESSION max_execution_time = ${SERVER_LIMIT_MS}`;
+
 async function beginReadOnly(connection) {
-  await command(connection, `SET SESSION max_execution_time = ${SERVER_LIMIT_MS}`);
+  await command(connection, `SET ${LIMIT_TIME}`);
   await command(connection, "START TRANSACTION READ ONLY");
 }
 
@@ -458,16 +446,40 @@ const execute = (connection, sql, values, rowsAsArray = false) =>
 
 const rowsOf = (connection, sql, values = []) => execute(connection, sql, values);
 
-/** Every call has a connection of its own: nothing that a query sets can stay for the next one. */
+/** A command of the user or of an agent has a connection of its own: nothing that it sets can stay for the next one. */
 async function session(fields, signal, work) {
   signal.throwIfAborted();
   const connection = await connect(fields, signal);
   try {
-    return await stoppable(signal, { cancel: () => cancel(fields, connection.threadId), destroy: () => cut(connection) }, () => work(connection));
+    return await inSession(fields, signal, connection, work);
   } finally {
     cut(connection);
   }
 }
+
+/** For queries of the plugin, which only read: with a connection that is used again. */
+const browse = (fields, signal, work) => reuse(server, fields, signal, (connection) => inSession(fields, signal, connection, work));
+
+const inSession = (fields, signal, connection, work) =>
+  stoppable(signal, { cancel: () => cancel(fields, connection.threadId), destroy: () => cut(connection) }, () => work(connection));
+
+const server = {
+  async connect(fields, signal) {
+    const connection = await connect(fields, signal);
+    await command(connection, `SET ${LIMIT_TIME}`).catch((error) => {
+      cut(connection);
+      throw error;
+    });
+    return connection;
+  },
+  close: cut,
+  begin: (connection) => command(connection, "START TRANSACTION READ ONLY"),
+  // It ends the transaction and undoes all settings, also the character set that the driver has asked for.
+  async reset(connection) {
+    await new Promise((resolve, reject) => connection.reset((error) => (error ? reject(error) : resolve())));
+    await command(connection, `SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci, ${LIMIT_TIME}`);
+  },
+};
 
 /** The driver alone only says goodbye, and goes on to receive all rows that are left. */
 function cut(connection) {

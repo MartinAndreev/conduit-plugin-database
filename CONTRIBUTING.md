@@ -9,7 +9,7 @@ There is no build step and there are no packages. `AGENTS.md` has the rules for 
 | `plugin.json` | what the plugin may do, the connections, the tools |
 | `server.mjs` | the process: requests of Conduit, limits, who may write |
 | `databases/kinds.mjs` | the databases, what each can do, and the functions that every driver has |
-| `databases/` | the drivers, and what they share: `page.mjs` (limits), `changes.mjs` (edits), `network.mjs` (TLS) |
+| `databases/` | the drivers, and what they share: `page.mjs` (limits), `changes.mjs` (edits), `network.mjs` (TLS), `pool.mjs` (connections) |
 | `panel.tsx`, `panel/` | the panel |
 | `test/` | the tests, `databases.sh` starts the servers for them |
 | `vendor/` | the drivers of PostgreSQL, MySQL and MongoDB, each as one file, with licenses |

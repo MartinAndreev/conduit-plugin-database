@@ -103,6 +103,9 @@ ACL SETUSER conduit_reader on >… ~* +@read +@connection +info +command -@dange
 
 - Every run has a new connection: temporary tables, `SET`, `USE` and open transactions do not stay. With several commands
   selected, up to 50 run one after another. With changes, each is saved on its own.
+- For the tree, the structure and the rows the plugin keeps up to 3 connections open, and closes them after a minute without
+  work. PostgreSQL does not delete a database that somebody is connected to. When another program has to do that, wait a minute
+  or close Conduit. **Run with changes…** closes them itself.
 - The panel shows at most 500 rows of a query and 15000 cells at once, agents get at most 100 rows. Values are cut to 300 and
   200 characters. A note says when something is missing. The editor of a cell gets the whole value.
 - A query stops after 5 minutes, one of the `query` tool after 1 minute. Stop ends it in the database too.

@@ -2,7 +2,7 @@
   "schema_version": 2,
   "id": "conduit.database",
   "name": "Database",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Look at PostgreSQL, MySQL, SQLite, MongoDB and Redis databases, edit rows, draw schemas and run queries, for you and for agents",
   "author": "Conduit",
   "min_conduit_version": "0.10.0",
