@@ -10,7 +10,7 @@ This folder is a plugin for Conduit. There is no build step and there are no pac
 - Do not ask for more permissions or a higher `execution` level than the plugin needs.
 - Only the user allows a plugin, in Settings → Plugins. Do not try to do it for them.
 - Never write passwords or keys in the files, in logs or in `host.storage`.
-- Run `node --test` after every change, with the databases in Docker as `README.md` says. Remove them at the end.
+- Run `node --test` after every change, with the databases in Docker as `CONTRIBUTING.md` says. Remove them at the end.
 
 ## How it is made
 
@@ -20,7 +20,7 @@ This folder is a plugin for Conduit. There is no build step and there are no pac
 - A driver is loaded when it is first used. Every call opens a connection of its own and closes it, because Conduit stops the
   process when it is idle, and nothing that a query sets may stay for the next one.
 - `read` must never change data, and the database has to refuse it, not a guess from the text. A new way to write on a read-only
-  connection belongs in the lists of commands in `test/`. What cannot be stopped belongs in `README.md`.
+  connection belongs in the lists of commands in `test/`. What cannot be stopped belongs in `SAFETY.md`.
 - Never use `eval`, `Function` or `vm`. A MongoDB command is parsed as data.
 - `save` compares the old values and saves all changes or none. The SQL databases share `databases/changes.mjs` for this, and
   the tests in `test/editing.mjs`.
